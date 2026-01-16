@@ -1,0 +1,162 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # DATABASE - MySQL z 3 bazami danych
+  # ============================================
+  mysql:
+    image: mysql:8.0
+    container_name: restaurant-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpassword
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    ports:
+      - "3306:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-prootpassword"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - restaurant-network
+
+  # ============================================
+  # AUTH SERVICE - Mikroserwis autoryzacji
+  # ============================================
+  auth-service:
+    build:
+      context: ../restaurant-crm-auth
+      dockerfile: Dockerfile
+    container_name: restaurant-auth
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ConnectionStrings__DefaultConnection=Server=mysql;Port=3306;Database=restaurant_auth;User=root;Password=rootpassword;
+      - Jwt__Key=SuperSecretKeyForRestaurantCRMApplication123456789!@#$%
+      - Jwt__Issuer=RestaurantCRM
+      - Jwt__Audience=RestaurantCRMClients
+      - Services__LogService=http://logs-service:8080
+    ports:
+      - "8081:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - restaurant-network
+
+  # ============================================
+  # CORE SERVICE - Mikroserwis CRUD (Rezerwacje)
+  # ============================================
+  core-service:
+    build:
+      context: ../restaurant-crm-core
+      dockerfile: Dockerfile
+    container_name: restaurant-core
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ConnectionStrings__DefaultConnection=Server=mysql;Port=3306;Database=restaurant_core;User=root;Password=rootpassword;
+      - Jwt__Key=SuperSecretKeyForRestaurantCRMApplication123456789!@#$%
+      - Jwt__Issuer=RestaurantCRM
+      - Jwt__Audience=RestaurantCRMClients
+      - Services__LogService=http://logs-service:8080
+    ports:
+      - "8082:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - restaurant-network
+
+  # ============================================
+  # LOGS SERVICE - Mikroserwis logowania
+  # ============================================
+  logs-service:
+    build:
+      context: ../restaurant-crm-logs
+      dockerfile: Dockerfile
+    container_name: restaurant-logs
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ConnectionStrings__DefaultConnection=Server=mysql;Port=3306;Database=restaurant_logs;User=root;Password=rootpassword;
+      - Jwt__Key=SuperSecretKeyForRestaurantCRMApplication123456789!@#$%
+      - Jwt__Issuer=RestaurantCRM
+      - Jwt__Audience=RestaurantCRMClients
+    ports:
+      - "8083:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - restaurant-network
+
+  # ============================================
+  # API GATEWAY - YARP Reverse Proxy
+  # ============================================
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: restaurant-gateway
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - Jwt__Key=SuperSecretKeyForRestaurantCRMApplication123456789!@#$%
+      - Jwt__Issuer=RestaurantCRM
+      - Jwt__Audience=RestaurantCRMClients
+      - ReverseProxy__Clusters__auth-cluster__Destinations__auth-service__Address=http://auth-service:8080
+      - ReverseProxy__Clusters__core-cluster__Destinations__core-service__Address=http://core-service:8080
+      - ReverseProxy__Clusters__logs-cluster__Destinations__logs-service__Address=http://logs-service:8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      - auth-service
+      - core-service
+      - logs-service
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - restaurant-network
+
+  # ============================================
+  # CLIENT - Blazor WebAssembly
+  # ============================================
+  client:
+    build:
+      context: ../restaurant-crm-client
+      dockerfile: Dockerfile
+    container_name: restaurant-client
+    ports:
+      - "5173:80"
+    depends_on:
+      - gateway
+    networks:
+      - restaurant-network
+
+networks:
+  restaurant-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
